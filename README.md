@@ -7,7 +7,7 @@
 ```bash
 npm install
 npm run dev        # 本地调试 :3000（多维表格「扩展脚本」粘贴 URL 加载）
-npm test           # vitest（63 例：grid/serialize/template/persist/records/writeback）
+npm test           # vitest（106 例：grid/serialize/template/persist/records/writeback/receipt/beforeprint/fitPreview/html2canvas-cors）
 npm run typecheck
 npm run build      # 产物 dist/（须提交，官方托管契约）
 ```

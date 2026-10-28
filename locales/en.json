@@ -47,7 +47,7 @@
   "receipt.paper58": "58mm (standard receipt)",
   "receipt.paper40": "40mm (narrow roll)",
   "receipt.paper80": "80mm (wide roll)",
-  "receipt.paperHint": "Saved automatically; printing declares the selected paper size — no driver adjustment needed",
+  "receipt.paperHint": "Saved automatically; set the driver paper size to match your roll width (some Windows drivers ignore the page-size declaration — mismatched drivers feed blank rolls)",
   "receipt.storeEn": "Store Name (English, optional)",
   "receipt.storeCn": "Store Name (Chinese)",
   "receipt.orderNo": "Order No.",
@@ -77,6 +77,11 @@
   "receipt.subtotal": "Subtotal",
   "receipt.discountLabel": "Discount",
   "receipt.payable": "Amount Due",
-  "receipt.printNote": "Select the driver-installed receipt printer in the system print dialog; paper size is declared from the selected width automatically",
-  "receipt.amountField": "Amount Field (Number/Currency)"
+  "receipt.printNote": "Select the driver-installed receipt printer in the system print dialog; for blank rolls/pages check the driver paper size matches the roll, and raise driver print density if text is faint",
+  "receipt.amountField": "Amount Field (Number/Currency)",
+  "receipt.fontSize": "Print Font Size",
+  "receipt.font_standard": "Standard",
+  "receipt.font_large": "Large (default)",
+  "receipt.font_xlarge": "Extra Large",
+  "receipt.fontHint": "Increase if text prints too small or fuzzy; if still faint, raise the print density in the printer driver"
 }

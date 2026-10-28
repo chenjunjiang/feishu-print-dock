@@ -59,16 +59,34 @@ describe('ReceiptPrint 组件', () => {
     unmount2();
   });
 
-  it('渲染字段映射三个下拉 + 纸张宽度下拉与小票信息表单', () => {
+  it('渲染字段映射三个下拉 + 纸张宽度下拉 + 字号档位下拉与小票信息表单', () => {
     const { unmount } = render(<ReceiptPrint baseId="b" tableId="t" />);
     const selects = document.querySelectorAll('select');
-    expect(selects.length).toBe(4); // 名称/数量/金额/纸张宽度
+    expect(selects.length).toBe(5); // 名称/数量/金额/纸张宽度/字号档位
     const paperOpts = Array.from(selects[3].querySelectorAll('option')).map((o) => o.getAttribute('value'));
     expect(paperOpts).toEqual(['58', '40', '80']); // 三档齐备，默认 58
     expect((selects[3] as HTMLSelectElement).value).toBe('58');
+    const fontOpts = Array.from(selects[4].querySelectorAll('option')).map((o) => o.getAttribute('value'));
+    expect(fontOpts).toEqual(['standard', 'large', 'xlarge']); // 字号三档
+    expect((selects[4] as HTMLSelectElement).value).toBe('large'); // 默认「大」（客户反馈 11px 偏小偏糊）
     const inputs = document.querySelectorAll('input[type="text"], input[type="number"]');
     expect(inputs.length).toBeGreaterThanOrEqual(6); // 店名x2/单号/收银/折扣/感谢/标语
     unmount();
+  });
+
+  it('字号档位选择持久化：切换「特大」写入 localStorage，重挂载自动恢复', () => {
+    const { unmount } = render(<ReceiptPrint baseId="b" tableId="t" />);
+    // 字号档位下拉 = 第 5 个 select（index 4）
+    fireEvent.change(document.querySelectorAll('select')[4], { target: { value: 'xlarge' } });
+    const saved = Object.keys(localStorage)
+      .filter((k) => k.includes('receipt'))
+      .map((k) => JSON.parse(localStorage.getItem(k)!));
+    expect(saved.some((s) => s.data?.fontScaleId === 'xlarge')).toBe(true);
+    unmount();
+    // 重挂载（模拟下次打开插件）：档位恢复 xlarge（旧存档无 fontScaleId 字段的回退由引擎 fontTierOf 单测覆盖）
+    const { unmount: unmount2 } = render(<ReceiptPrint baseId="b" tableId="t" />);
+    expect((document.querySelectorAll('select')[4] as HTMLSelectElement).value).toBe('xlarge');
+    unmount2();
   });
 
   it('店名输入实时反映到小票预览（执行前配置区即可见反馈）', () => {
@@ -151,7 +169,10 @@ describe('ReceiptPrint 组件', () => {
     expect(doc).toContain('margin: 0'); // 零边距，挤压 Chrome 页眉页脚空间
     expect(doc).toContain('玫瑰'); // 小票内容
     expect(doc).toContain('¥18.00'); // 金额直接取表值 18（数量不参与乘法，客户计算逻辑为准）
-    expect(doc).toContain('font-size: 7.3px'); // 40mm 档字号等比微缩 ×0.667（11px→7.3px）
+    // 40mm 不再缩字号（缩字是"小且糊"推手）；默认「大」档 ×1.25：11px→13.8px
+    expect(doc).toContain('font-size: 13.8px');
+    // 正文 600 字重随 outerHTML 进独立窗口（热敏 203dpi 下细笔画打虚，客户实测"字迹模糊"）
+    expect(doc).toContain('font-weight: 600');
     fakeWin.onload!(); // 内容加载完 -> 自动打印 + 注册 afterprint 关窗
     expect(fakeWin.print).toHaveBeenCalled();
     expect(fakeWin.addEventListener).toHaveBeenCalledWith('afterprint', expect.any(Function));

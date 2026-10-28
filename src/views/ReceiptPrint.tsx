@@ -6,7 +6,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { bitable } from '@lark-base-open/js-sdk';
-import { buildReceipt, generateOrderNo, parseNumeric, paperSpecOf, ReceiptConfig, ReceiptItem, RECEIPT_PAPERS, DEFAULT_RECEIPT_PAPER_MM, RECEIPT_TEXT_TYPES, RECEIPT_NUMBER_TYPES } from '../engine/receipt';
+import { buildReceipt, generateOrderNo, parseNumeric, paperSpecOf, ReceiptConfig, ReceiptItem, RECEIPT_PAPERS, DEFAULT_RECEIPT_PAPER_MM, RECEIPT_TEXT_TYPES, RECEIPT_NUMBER_TYPES, RECEIPT_FONT_TIERS, DEFAULT_RECEIPT_FONT_ID, fontTierOf } from '../engine/receipt';
 import { getSelectedRecordIds, MAX_SELECTED_A } from '../records';
 import { serializeValue } from '../engine/serialize';
 import { configKey, loadConfig, saveConfig } from '../persist';
@@ -31,6 +31,8 @@ interface SavedReceipt {
   amountFieldId: string;
   /** 纸张宽度 mm（40/58/80）；旧存档无此字段 -> 默认 58 */
   paperWidthMm?: number;
+  /** 字号档位 id（standard/large/xlarge）；旧存档无此字段 -> 默认标准 */
+  fontScaleId?: string;
 }
 
 const DEFAULT_CFG: Omit<ReceiptConfig, 'brandImage'> = {
@@ -51,6 +53,8 @@ export default function ReceiptPrint({ baseId, tableId }: { baseId: string; tabl
   const [amountFieldId, setAmountFieldId] = useState('');
   /** 纸张宽度（40/58/80mm），选一次持久化，打印时按所选宽度声明 @page 尺寸 */
   const [paperWidthMm, setPaperWidthMm] = useState<number>(DEFAULT_RECEIPT_PAPER_MM);
+  /** 字号档位（标准/大/特大），随配置持久化；预览与打印同步缩放 */
+  const [fontScaleId, setFontScaleId] = useState<string>(DEFAULT_RECEIPT_FONT_ID);
   const [cfg, setCfg] = useState<Omit<ReceiptConfig, 'brandImage'>>({ ...DEFAULT_CFG, thanks: t('receipt.defaultThanks') });
   const [brandImage, setBrandImage] = useState<string | null>(null);
   /** 折扣输入镜像：保持原始字符串，避免 Number('12.') 抹掉小数点（10 倍错价根因） */
@@ -66,10 +70,11 @@ export default function ReceiptPrint({ baseId, tableId }: { baseId: string; tabl
   const receiptRef = useRef<HTMLDivElement>(null);
 
   const fullCfg: ReceiptConfig = { ...cfg, brandImage };
-  /** 当前纸张规格（宽度/内容宽/字号缩放系数）；未知值回退 58mm */
+  /** 当前纸张规格（宽度/内容宽）；未知值回退 58mm */
   const paperSpec = paperSpecOf(paperWidthMm);
-  /** 字号等比缩放：40mm 档所有字号/间距 ×0.667（36/54），58/80 为 1 */
-  const px = (n: number) => `${(n * paperSpec.fontScale).toFixed(1)}px`;
+  /** 字号档位（标准 ×1 / 大 ×1.25 / 特大 ×1.5）；字号/间距随档位等比缩放 */
+  const fontTier = fontTierOf(fontScaleId);
+  const px = (n: number) => `${(n * fontTier.scale).toFixed(1)}px`;
   // 实时重算：cfg（含折扣）任何变化都基于最近执行的商品行重出小票，杜绝过期金额
   const data = lastItems ? buildReceipt(lastItems, fullCfg, execNowRef.current) : null;
 
@@ -86,13 +91,14 @@ export default function ReceiptPrint({ baseId, tableId }: { baseId: string; tabl
       setAmountFieldId(saved.amountFieldId || '');
       if (saved.cfg) setDiscountStr(String(saved.cfg.discountYuan ?? 0));
       setPaperWidthMm(saved.paperWidthMm ?? DEFAULT_RECEIPT_PAPER_MM);
+      setFontScaleId(saved.fontScaleId ?? DEFAULT_RECEIPT_FONT_ID);
     }
     if (savedBrand) setBrandImage(savedBrand);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cfgKey]);
   useEffect(() => {
-    saveConfig(cfgKey, { cfg, nameFieldId, qtyFieldId, amountFieldId, paperWidthMm });
-  }, [cfgKey, cfg, nameFieldId, qtyFieldId, amountFieldId, paperWidthMm]);
+    saveConfig(cfgKey, { cfg, nameFieldId, qtyFieldId, amountFieldId, paperWidthMm, fontScaleId });
+  }, [cfgKey, cfg, nameFieldId, qtyFieldId, amountFieldId, paperWidthMm, fontScaleId]);
 
   // 字段清单：名称下拉=文本类，数量/单价下拉=数字
   useEffect(() => {
@@ -329,6 +335,15 @@ export default function ReceiptPrint({ baseId, tableId }: { baseId: string; tabl
       </label>
       <div style={hintStyle}>{t('receipt.paperHint')}</div>
       <label style={labelStyle}>
+        {t('receipt.fontSize')}
+        <select value={fontScaleId} onChange={(e) => setFontScaleId(e.target.value)} style={inputStyle}>
+          {RECEIPT_FONT_TIERS.map((ft) => (
+            <option key={ft.id} value={ft.id}>{t(`receipt.font_${ft.id}`)}</option>
+          ))}
+        </select>
+      </label>
+      <div style={hintStyle}>{t('receipt.fontHint')}</div>
+      <label style={labelStyle}>
         {t('receipt.storeEn')}
         <input type="text" value={cfg.storeNameEn} onChange={(e) => setCfgField({ storeNameEn: e.target.value })} style={inputStyle} />
       </label>
@@ -381,7 +396,7 @@ export default function ReceiptPrint({ baseId, tableId }: { baseId: string; tabl
         <>
           <div style={hintStyle}>{t('receipt.previewNote', { width: paperWidthMm })}</div>
           <div style={{ display: 'flex', justifyContent: 'center', background: 'var(--pd-bg)', borderRadius: 6, padding: 12 }}>
-            {/* 打印区：所选纸张真实比例（1mm≈3.7795px），40mm 档字号等比微缩；打印样式见 index.html @media print */}
+            {/* 打印区：所选纸张真实比例（1mm≈3.7795px），字号随「字号档位」缩放；打印样式见 index.html @media print */}
             <div
               ref={receiptRef}
               data-receipt
@@ -393,6 +408,8 @@ export default function ReceiptPrint({ baseId, tableId }: { baseId: string; tabl
                 color: '#000',
                 boxShadow: '0 1px 4px rgba(0,0,0,0.15)',
                 fontSize: px(11),
+                // 600 字重：203dpi 热敏头下细笔画会被打虚（客户实测"字迹模糊"），POS 小票正文近粗体
+                fontWeight: 600,
                 lineHeight: 1.5,
               }}
             >
@@ -423,8 +440,8 @@ export default function ReceiptPrint({ baseId, tableId }: { baseId: string; tabl
                   {data.lines.map((l, i) => (
                     <tr key={i}>
                       <td style={{ padding: `${px(3)} 0`, verticalAlign: 'top', wordBreak: 'break-all' }}>{l.name}</td>
-                      <td style={{ padding: `${px(3)} 0`, textAlign: 'center', fontFamily: 'monospace' }}>{l.qty}</td>
-                      <td style={{ padding: `${px(3)} 0`, textAlign: 'right', fontFamily: 'monospace' }}>{l.amountText}</td>
+                      <td style={{ padding: `${px(3)} 0`, textAlign: 'center' }}>{l.qty}</td>
+                      <td style={{ padding: `${px(3)} 0`, textAlign: 'right' }}>{l.amountText}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -433,25 +450,25 @@ export default function ReceiptPrint({ baseId, tableId }: { baseId: string; tabl
               <div style={{ fontSize: px(11) }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: `${px(2)} 0` }}>
                   <span>{t('receipt.totalCount')}</span>
-                  <span style={{ fontFamily: 'monospace' }}>{data.totalCountText}{t('receipt.countUnit')}</span>
+                  <span>{data.totalCountText}{t('receipt.countUnit')}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: `${px(2)} 0` }}>
                   <span>{t('receipt.subtotal')}</span>
-                  <span style={{ fontFamily: 'monospace' }}>{data.subtotalText}</span>
+                  <span>{data.subtotalText}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: `${px(2)} 0` }}>
                   <span>{t('receipt.discountLabel')}</span>
-                  <span style={{ fontFamily: 'monospace' }}>{data.discountText}</span>
+                  <span>{data.discountText}</span>
                 </div>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: px(15), fontWeight: 700, padding: `${px(4)} 0` }}>
                 <span>{t('receipt.payable')}</span>
-                <span style={{ fontFamily: 'monospace' }}>{data.payableText}</span>
+                <span>{data.payableText}</span>
               </div>
               <hr style={{ border: 'none', borderTop: '1px dashed #000', margin: `${px(6)} 0` }} />
               {cfg.thanks.trim() && <div style={{ textAlign: 'center', fontSize: px(11), letterSpacing: px(2), margin: `${px(6)} 0` }}>{cfg.thanks}</div>}
-              {brandImage && <img src={brandImage} alt="" style={{ display: 'block', margin: `${px(4)} auto`, maxWidth: `${(30 * paperSpec.fontScale).toFixed(1)}mm`, maxHeight: `${(16 * paperSpec.fontScale).toFixed(1)}mm`, objectFit: 'contain' }} />}
-              {cfg.slogan.trim() && <div style={{ textAlign: 'center', fontSize: px(10), color: '#555' }}>{cfg.slogan}</div>}
+              {brandImage && <img src={brandImage} alt="" style={{ display: 'block', margin: `${px(4)} auto`, maxWidth: '30mm', maxHeight: '16mm', objectFit: 'contain' }} />}
+              {cfg.slogan.trim() && <div style={{ textAlign: 'center', fontSize: px(10), color: '#000' }}>{cfg.slogan}</div>}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>

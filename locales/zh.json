@@ -47,7 +47,7 @@
   "receipt.paper58": "58mm（标准小票）",
   "receipt.paper40": "40mm（窄卷）",
   "receipt.paper80": "80mm（宽卷）",
-  "receipt.paperHint": "选择后自动保存；打印时按所选宽度声明纸张尺寸，无需再调驱动",
+  "receipt.paperHint": "选择后自动保存；请在打印机「打印首选项」里把纸张规格设为与卷纸一致的宽度（部分 Windows 驱动不跟随打印内容的纸张声明，不一致会出白卷）",
   "receipt.storeEn": "店名（英文，可空）",
   "receipt.storeCn": "店名（中文）",
   "receipt.orderNo": "单号",
@@ -77,6 +77,11 @@
   "receipt.subtotal": "小计",
   "receipt.discountLabel": "折扣",
   "receipt.payable": "应付金额",
-  "receipt.printNote": "打印时在系统对话框选择已安装驱动的小票打印机；纸张尺寸已按所选宽度自动声明",
-  "receipt.amountField": "金额字段（数字/货币）"
+  "receipt.printNote": "打印时在系统对话框选择已安装驱动的小票打印机；出白卷/空白页时检查驱动纸张规格是否与卷纸一致，字迹偏淡时调高驱动「打印浓度」",
+  "receipt.amountField": "金额字段（数字/货币）",
+  "receipt.fontSize": "打印字号",
+  "receipt.font_standard": "标准",
+  "receipt.font_large": "大（默认）",
+  "receipt.font_xlarge": "特大",
+  "receipt.fontHint": "打印字偏小/偏糊时调大；仍偏淡请调高打印机驱动的「打印浓度」"
 }

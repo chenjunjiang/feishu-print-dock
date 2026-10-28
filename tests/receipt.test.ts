@@ -7,6 +7,8 @@ import {
   ReceiptConfig,
   RECEIPT_PAPERS,
   DEFAULT_RECEIPT_PAPER_MM,
+  fontTierOf,
+  DEFAULT_RECEIPT_FONT_ID,
 } from '../src/engine/receipt';
 
 const baseConfig: ReceiptConfig = {
@@ -105,13 +107,24 @@ describe('buildReceipt 计算规则', () => {
     expect(no.generatedOrderNo).toMatch(/^20261009103000$/);
   });
 
-  it('纸张规格表：58/40/80 三档，内容宽=纸宽-4mm，40mm 字号等比微缩', () => {
+  it('纸张规格表：58/40/80 三档，内容宽=纸宽-4mm（40mm 不再缩字号，字号归档位管）', () => {
     expect(RECEIPT_PAPERS.map((p) => p.widthMm)).toEqual([58, 40, 80]);
-    expect(paperSpecOf(58)).toEqual({ widthMm: 58, contentMm: 54, fontScale: 1 });
+    expect(paperSpecOf(58)).toEqual({ widthMm: 58, contentMm: 54 });
     expect(paperSpecOf(40).contentMm).toBe(36);
-    expect(paperSpecOf(40).fontScale).toBeCloseTo(36 / 54, 5); // 0.667 等比微缩
-    expect(paperSpecOf(80)).toEqual({ widthMm: 80, contentMm: 76, fontScale: 1 }); // 宽卷不缩放
+    expect(paperSpecOf(80)).toEqual({ widthMm: 80, contentMm: 76 });
     expect(DEFAULT_RECEIPT_PAPER_MM).toBe(58);
+  });
+
+  it('字号档位：标准 ×1 / 大 ×1.25 / 特大 ×1.5，默认「大」（2026-10-27 客户反馈字小且糊）', () => {
+    expect(fontTierOf('standard').scale).toBe(1);
+    expect(fontTierOf('large').scale).toBe(1.25);
+    expect(fontTierOf('xlarge').scale).toBe(1.5);
+    expect(DEFAULT_RECEIPT_FONT_ID).toBe('large');
+  });
+
+  it('未知/缺失字号档位回退默认「大」（旧存档无 fontScaleId 字段兼容）', () => {
+    expect(fontTierOf('unknown').id).toBe('large');
+    expect(fontTierOf(undefined).id).toBe('large');
   });
 
   it('未知纸张宽度回退默认 58mm（旧持久化数据/损坏值兼容）', () => {

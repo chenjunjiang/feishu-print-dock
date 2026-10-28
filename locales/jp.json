@@ -47,7 +47,7 @@
   "receipt.paper58": "58mm（標準レシート）",
   "receipt.paper40": "40mm（狭幅ロール）",
   "receipt.paper80": "80mm（広幅ロール）",
-  "receipt.paperHint": "選択後は自動保存。印刷時に選択した幅で用紙サイズを指定するため、ドライバー調整は不要です",
+  "receipt.paperHint": "選択後は自動保存。プリンターの「印刷設定」で用紙規格をロール幅と一致させてください（Windows の一部ドライバーはページ指定に従わず、不一致だと白紙が出ます）",
   "receipt.storeEn": "店舗名（英語、任意）",
   "receipt.storeCn": "店舗名（中国語）",
   "receipt.orderNo": "注文番号",
@@ -77,6 +77,11 @@
   "receipt.subtotal": "小計",
   "receipt.discountLabel": "割引",
   "receipt.payable": "お支払い金額",
-  "receipt.printNote": "システムの印刷ダイアログでドライバー導入済みのレシートプリンターを選択してください（用紙サイズは選択幅で自動指定されます）",
-  "receipt.amountField": "金額フィールド（数値/通貨）"
+  "receipt.printNote": "システムの印刷ダイアログでドライバー導入済みのレシートプリンターを選択してください。白紙が出る場合はドライバーの用紙規格とロール幅の一致を確認し、文字が薄い場合は印刷濃度を上げてください",
+  "receipt.amountField": "金額フィールド（数値/通貨）",
+  "receipt.fontSize": "印字サイズ",
+  "receipt.font_standard": "標準",
+  "receipt.font_large": "大（既定）",
+  "receipt.font_xlarge": "特大",
+  "receipt.fontHint": "文字が小さい・にじむ場合は大きくしてください。それでも薄い場合はドライバーの印刷濃度を上げてください"
 }

@@ -7,23 +7,49 @@
  * 纸张规格表（mm）：内容宽 = 纸宽 - 左右各 2mm 边距。
  * 三档来源：58/80 为热敏小票主流宽度；40 窄卷（2026-10-16 客户反馈：XP-58 驱动默认 58mm，
  * 40mm 纸用户每次打印都要手动调驱动——根因是旧 @page 写法 "58mm auto" 不合 CSS 规范被 Chrome 丢弃）。
- * fontScale：40mm 内容宽 36/54≈0.667 字号等比微缩防挤压；58/80 不缩放（80mm 每行更宽即可）。
+ * 2026-10-27 客户反馈白卷+字模糊复盘：①@page 声明在部分 Windows GDI 驱动上不改纸张规格（需驱动里
+ * 一次性设成与卷纸一致，UI 文案如实告知）；②旧 40mm 档 ×0.667 缩字号（7.3px≈1.9mm）是"字小且糊"
+ * 推手——改为 POS 实践：字号恒定、商品名换行排版（word-break），字号大小交给「字号档位」。
  */
 export interface ReceiptPaperSpec {
   widthMm: number;
   contentMm: number;
-  fontScale: number;
 }
 export const RECEIPT_PAPERS: readonly ReceiptPaperSpec[] = [
-  { widthMm: 58, contentMm: 54, fontScale: 1 },
-  { widthMm: 40, contentMm: 36, fontScale: 36 / 54 },
-  { widthMm: 80, contentMm: 76, fontScale: 1 },
+  { widthMm: 58, contentMm: 54 },
+  { widthMm: 40, contentMm: 36 },
+  { widthMm: 80, contentMm: 76 },
 ];
 export const DEFAULT_RECEIPT_PAPER_MM = 58;
 
 /** 未知宽度回退默认 58mm（旧版本持久化数据/损坏值兼容） */
 export function paperSpecOf(widthMm: number): ReceiptPaperSpec {
   return RECEIPT_PAPERS.find((p) => p.widthMm === widthMm) ?? RECEIPT_PAPERS[0];
+}
+
+/**
+ * 打印字号档位（2026-10-27 客户反馈：小票打印偏小偏淡，参照 POS 小票加档）。
+ * 实际字号 = 基准字号 × 档位 scale；默认「大」——客户实测 11px≈2.9mm 偏小偏糊，
+ * POS 参照小票≈3.2mm 加重笔画；「大」13.8px≈3.6mm 略大于 POS，「特大」供热敏头老化/浓度低兜底。
+ * 配合正文 600 字重 + 纯黑（灰字热敏打虚）提升清晰度。
+ */
+export interface ReceiptFontTier {
+  id: 'standard' | 'large' | 'xlarge';
+  scale: number;
+}
+export const RECEIPT_FONT_TIERS: readonly ReceiptFontTier[] = [
+  { id: 'standard', scale: 1 },
+  { id: 'large', scale: 1.25 },
+  { id: 'xlarge', scale: 1.5 },
+];
+export const DEFAULT_RECEIPT_FONT_ID = 'large';
+
+/** 未知档位（旧存档无此字段/损坏值）回退默认档位「大」（与 DEFAULT_RECEIPT_FONT_ID 单一真源） */
+export function fontTierOf(id: string | undefined): ReceiptFontTier {
+  return (
+    RECEIPT_FONT_TIERS.find((t) => t.id === id) ??
+    RECEIPT_FONT_TIERS.find((t) => t.id === DEFAULT_RECEIPT_FONT_ID)!
+  );
 }
 
 /**
