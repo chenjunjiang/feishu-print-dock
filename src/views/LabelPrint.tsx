@@ -184,30 +184,43 @@ export default function LabelPrint({ baseId, tableId }: { baseId: string; tableI
     try {
       const table = await bitable.base.getActiveTable();
       const field = (await table.getField(imgFieldId)) as unknown as AttachmentFieldLike;
-      const cells = printRef.current.querySelectorAll<HTMLElement>('[data-cell-record]');
-      const wbItems = [];
-      for (const cell of Array.from(cells)) {
-        const recordId = cell.dataset.cellRecord!;
-        const canvas = await html2canvas(cell, { scale: HTML2CANVAS_SCALE, backgroundColor: '#ffffff', useCORS: true });
-        const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'));
-        if (!blob) continue;
-        const item = items.find((it) => it.recordId === recordId)!;
-        wbItems.push({ recordId, files: [{ name: safeFileName(item.title, 'label', 'png'), blob }] });
-      }
-      const r = await writeBackBatch(field, wbItems, {
-        onProgress: (p) => setWriteBackStatus(`${t('writeback.progress')}: ${p.done}/${p.total}`),
-      });
+      // 写回是覆盖语义。覆盖确认由 writeBackBatch 统一把关（SPEC Task 0.2 决策表）：
+      // 图片字段里已有非本插件文件时先确认，确认通过才开始逐格截图；用户取消时一次截图都不做。
+      // 截图时按 recordId 现找页面上那一格，不在一开始就把 DOM 节点攥在手里：
+      // 写回要持续一段时间，期间排版一变，同一个节点上显示的就是另一条记录
+      const r = await writeBackBatch(
+        field,
+        items.map((item) => ({
+          recordId: item.recordId,
+          files: async () => {
+            const cell = Array.from(printRef.current?.querySelectorAll<HTMLElement>('[data-cell-record]') ?? []).find(
+              (el) => el.dataset.cellRecord === item.recordId,
+            );
+            if (!cell) throw new Error(`label cell not found: ${item.recordId}`);
+            const canvas = await html2canvas(cell, { scale: HTML2CANVAS_SCALE, backgroundColor: '#ffffff', useCORS: true });
+            const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
+            if (!blob) throw new Error('label image could not be generated');
+            return [{ name: safeFileName(item.title, 'label', 'png'), blob }];
+          },
+        })),
+        {
+          confirmOverwrite: () => window.confirm(t('writeback.confirm', { field: attachmentFields.find((f) => f.id === imgFieldId)?.name ?? '' })),
+          onProgress: (p) => setWriteBackStatus(`${t('writeback.progress')}: ${p.done}/${p.total}`),
+        },
+      );
       setWriteBackStatus(
-        r.ok
-          ? `${t('writeback.done')} (${r.succeeded.length})`
-          : `${t('writeback.failed')}: ${r.failed.map((f) => f.recordId.slice(-4)).join(', ')}`,
+        r.unconfirmed
+          ? t('writeback.cancelled')
+          : r.ok
+            ? `${t('writeback.done')} (${r.succeeded.length})`
+            : `${t('writeback.failed')}: ${r.failed.map((f) => f.recordId.slice(-4)).join(', ')}`,
       );
     } catch (e) {
       setWriteBackStatus(String(e).slice(0, 150));
     } finally {
       setBusy(false);
     }
-  }, [items, imgFieldId, t]);
+  }, [items, imgFieldId, attachmentFields, t]);
 
   const numberInput = (label: string, key: keyof GridSpec, min: number, max: number) => (
     <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '6px 0' }}>
@@ -217,6 +230,7 @@ export default function LabelPrint({ baseId, tableId }: { baseId: string; tableI
         min={min}
         max={max}
         value={spec[key]}
+        disabled={busy}
         onChange={(e) => setSpec({ ...spec, [key]: Number(e.target.value) })}
         style={{ width: 64 }}
       />
@@ -233,6 +247,7 @@ export default function LabelPrint({ baseId, tableId }: { baseId: string; tableI
       min={1}
       max={20}
       value={spec[key]}
+      disabled={busy}
       onChange={(e) => setSpec({ ...spec, [key]: Number(e.target.value) })}
       style={{ width: 56 }}
     />
@@ -259,11 +274,13 @@ export default function LabelPrint({ baseId, tableId }: { baseId: string; tableI
         </select>
       </label>
       <div style={{ fontSize: 12, color: 'var(--pd-text-secondary)' }}>{t('label.multiAttachment')}</div>
-      {/* 标签纸预设：用户心智是"买的 N 格标签纸"，选预设自动填行列数 */}
+      {/* 标签纸预设：用户心智是"买的 N 格标签纸"，选预设自动填行列数。
+          会改变排版的输入在执行/写回期间一律禁用：写回是按当前排版逐格截图的，中途改排版会截错 */}
       <label>
         {t('label.preset')}
         <select
           value={presetMatch}
+          disabled={busy}
           onChange={(e) => {
             const i = Number(e.target.value);
             if (i >= 0) setSpec({ ...spec, rows: LABEL_PRESETS[i].rows, cols: LABEL_PRESETS[i].cols });
@@ -290,7 +307,7 @@ export default function LabelPrint({ baseId, tableId }: { baseId: string; tableI
       {numberInput(t('label.margin'), 'marginMm', 0, 30)}
       {numberInput(t('label.gap'), 'gapMm', 0, 20)}
       <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-        <input type="checkbox" checked={border} onChange={(e) => setBorder(e.target.checked)} />
+        <input type="checkbox" checked={border} disabled={busy} onChange={(e) => setBorder(e.target.checked)} />
         {t('label.border')}
       </label>
       {gridError && <div style={{ color: 'var(--pd-error)' }}>{gridError}</div>}

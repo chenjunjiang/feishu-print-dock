@@ -1,11 +1,14 @@
 // B Word 模板套打视图：上传 docx -> 占位映射 -> 批量填充 zip / 单条预览打印 / 写回附件
+// 2026-12-02：占位写法提示、无占位/错误写法提示、解析错误三语文案、写回前确认（确认在 writeBackBatch 内部）、
+// 预览里的超链接不在插件内跳转
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { bitable } from '@lark-base-open/js-sdk';
 import PizZip from 'pizzip';
 import { renderAsync } from 'docx-preview';
 import html2canvas from 'html2canvas';
-import { extractTags, fillTemplate } from '../engine/template';
+import { extractTags, fillTemplate, detectSyntaxHints, TemplateTags, SyntaxHint, HINTS_WITH_TAGS } from '../engine/template';
 import { fitDocxPreview } from '../engine/fitPreview';
 import { serializeValue, FieldTypeName, SERIALIZABLE_TYPES } from '../engine/serialize';
 import { getSelectedRecordIds, MAX_BATCH_B, MAX_BATCH_C, safeFileName, recordTitleOf } from '../records';
@@ -33,10 +36,64 @@ const TYPE_MAP: Record<number, FieldTypeName> = {
 const MAX_TEMPLATE_BYTES = 10 * 1024 * 1024;
 const MAX_ZIP_BYTES = 200 * 1024 * 1024;
 
+/** 模板错误的展示文案：有错误码用三语文案；语言包里没有对应文案时退回引擎的中文兜底 */
+function templateErrorText(t: TFunction, r: TemplateTags): string {
+  if (r.code) {
+    const key = `merge.err.${r.code}`;
+    const text = t(key, r.params ?? {});
+    if (text !== key) return text;
+  }
+  return r.reason ?? '';
+}
+
+/**
+ * docx-preview 的渲染选项（renderAsync 的第 4 个参数；第 3 个是样式容器，保持不传）。
+ * renderAltChunks 必须关：默认开着时，文档里嵌入的片段（altChunk）会被原样当成 HTML 放进一个没有沙箱的 iframe——
+ * 里面的 <script> 在插件自己的源里执行，<img> 会向外发请求。模板是用户从别处拿来的文件，这一层不能开
+ */
+const PREVIEW_OPTIONS = { renderAltChunks: false } as const;
+/** renderAsync(data, 容器, 样式容器, 选项)：样式容器沿用默认行为（不单独传） */
+const renderDocxInto = (container: HTMLElement, docx: ArrayBuffer) => renderAsync(docx, container, undefined, PREVIEW_OPTIONS);
+
+/** 把一份填好的 docx 渲染成首页 PNG：离屏容器里渲染，用完即移除。出不来图时抛错，由写回流水线记为该条失败 */
+async function renderFirstPagePng(docx: Uint8Array): Promise<Blob> {
+  const holder = document.createElement('div');
+  holder.style.position = 'fixed';
+  holder.style.left = '-9999px';
+  document.body.appendChild(holder);
+  try {
+    await renderDocxInto(holder, docx.buffer as ArrayBuffer);
+    // useCORS: true 防御性统一——docx 内嵌图为 blob: 不受影响，外链图防静默丢图
+    const canvas = await html2canvas(holder, { scale: 1.5, backgroundColor: '#ffffff', useCORS: true });
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'));
+    if (!blob) throw new Error('preview image could not be generated');
+    return blob;
+  } finally {
+    holder.remove();
+  }
+}
+
+/**
+ * 预览区里的超链接：模板允许带超链接后，预览里会出现 <a href>。
+ * 直接点击会让插件自己跳到外站（外站普遍禁止内嵌，结果是插件白屏），所以一律拦下，改交给宿主在新窗口打开。
+ * 只放行模板检查已经允许的四种协议；锚点（#）不出插件，直接忽略
+ */
+const OPENABLE_LINK = /^(https?:|mailto:|tel:)/i;
+
+function onPreviewClick(e: React.MouseEvent<HTMLDivElement>) {
+  const anchor = (e.target as HTMLElement).closest?.('a');
+  if (!anchor) return;
+  e.preventDefault();
+  const href = anchor.getAttribute('href') ?? '';
+  if (OPENABLE_LINK.test(href)) window.open(href, '_blank', 'noopener,noreferrer');
+}
+
 export default function WordMerge({ baseId, tableId }: { baseId: string; tableId: string }) {
   const { t } = useTranslation();
   const [template, setTemplate] = useState<{ name: string; data: Uint8Array; hash: string } | null>(null);
   const [tags, setTags] = useState<string[]>([]);
+  /** 模板里的可疑写法（<< >>、全角括号、合并域、占位前的 $、嵌入的文档片段）；只用于提示 */
+  const [syntaxHints, setSyntaxHints] = useState<SyntaxHint[]>([]);
   const [fields, setFields] = useState<FieldMeta[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -67,12 +124,17 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
       if (!stored) return;
       const data = stored.data instanceof Uint8Array ? stored.data : new Uint8Array(stored.data);
       const r = extractTags(data);
-      if (!r.ok) return;
+      if (!r.ok) {
+        // 以前保存的模板按现在的规则校验不过（如占位带空格）：显示原因，不静默吞掉
+        setError(templateErrorText(t, r));
+        return;
+      }
       setTemplate({ name: stored.name, data, hash });
       setTags(r.tags);
+      setSyntaxHints(detectSyntaxHints(data));
       setTemplateRestored(true);
     })();
-  }, [baseId, tableId]);
+  }, [baseId, tableId, t]);
 
   const onUpload = useCallback(
     async (file: File) => {
@@ -85,16 +147,17 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
       const data = new Uint8Array(await file.arrayBuffer());
       const r = extractTags(data);
       if (!r.ok) {
-        setError(r.reason!);
+        setError(templateErrorText(t, r));
         return;
       }
       const hash = contentHash(data);
       setTemplate({ name: file.name, data, hash });
       setTags(r.tags);
+      setSyntaxHints(detectSyntaxHints(data));
       await saveTemplate(hash, file.name, data);
       saveConfig(configKey(baseId, tableId, 'merge', 'currentTemplate'), hash);
     },
-    [baseId, tableId],
+    [baseId, tableId, t],
   );
 
   /** 占位 -> 字段名映射有效性（占位名即字段名；缺失红色标注 + 执行禁用） */
@@ -112,7 +175,8 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
       const out: { recordId: string; title: string; docx: Uint8Array }[] = [];
       const ids = onlyFirst ? sel.recordIds.slice(0, 1) : sel.recordIds;
       for (const recordId of ids) {
-        const values: Record<string, string> = {};
+        // 用无原型对象攒值：字段名可能是 __proto__ 这类名字，普通对象上按键赋值会被静默丢弃
+        const values: Record<string, string> = Object.create(null);
         let primaryTitle = recordId.slice(-6);
         for (const tag of tags) {
           const meta = fields.find((f) => f.name === tag);
@@ -179,7 +243,7 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
       if (!filled || filled.length === 0 || !previewRef.current) return;
       previewRef.current.innerHTML = '';
       previewRef.current.style.height = ''; // 清掉上次缩放留下的固定高度
-      await renderAsync(filled[0].docx.buffer as ArrayBuffer, previewRef.current);
+      await renderDocxInto(previewRef.current, filled[0].docx.buffer as ArrayBuffer);
       fitDocxPreview(previewRef.current); // A4 实宽缩进面板，防 flex 居中裁左
     } catch (e) {
       setError(String(e).slice(0, 150));
@@ -204,7 +268,7 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
         return;
       }
       const table = await bitable.base.getActiveTable();
-      // 写回目标 = 用户选择的附件字段（询问一次，简化：第一个附件字段）
+      // 写回目标 = 表中第一个附件字段
       const metas = await table.getFieldMetaList();
       const attMeta = metas.find((f) => f.type === 17);
       if (!attMeta) {
@@ -212,30 +276,29 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
         return;
       }
       const field = (await table.getField(attMeta.id)) as unknown as AttachmentFieldLike;
-      // 逐条渲染该条预览图（单页 png；多页 docx 每页一图的完整实现依 Task 0.2 契约扩展）
-      const wbItems = [];
       const filled = await fillForRecords();
       if (!filled) return;
-      for (const f of filled) {
-        const holder = document.createElement('div');
-        holder.style.position = 'fixed';
-        holder.style.left = '-9999px';
-        document.body.appendChild(holder);
-        try {
-          await renderAsync(f.docx.buffer as ArrayBuffer, holder);
-          // useCORS: true 防御性统一——docx 内嵌图为 blob: 不受影响，外链图防静默丢图
-          const canvas = await html2canvas(holder, { scale: 1.5, backgroundColor: '#ffffff', useCORS: true });
-          const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'));
-          if (blob) {
-            wbItems.push({ recordId: f.recordId, files: [{ name: safeFileName(f.title, '套打-p1', 'png'), blob }] });
-          }
-        } finally {
-          holder.remove();
-        }
+      // 写回是覆盖语义。覆盖确认由 writeBackBatch 统一把关（SPEC Task 0.2 决策表）：
+      // 现有附件里有非本插件文件时先确认，确认通过才开始逐条渲染；用户取消时一次渲染都不做
+      // 单条预览图（单页 png；多页 docx 每页一图的完整实现依 Task 0.2 契约扩展）
+      const r = await writeBackBatch(
+        field,
+        filled.map((f) => ({
+          recordId: f.recordId,
+          files: async () => {
+            const blob = await renderFirstPagePng(f.docx);
+            return [{ name: safeFileName(f.title, '套打-p1', 'png'), blob }];
+          },
+        })),
+        {
+          confirmOverwrite: () => window.confirm(t('writeback.confirm', { field: attMeta.name })),
+          onProgress: (p) => setStatus(`${t('writeback.progress')}: ${p.done}/${p.total}`),
+        },
+      );
+      if (r.unconfirmed) {
+        setStatus(t('writeback.cancelled'));
+        return;
       }
-      const r = await writeBackBatch(field, wbItems, {
-        onProgress: (p) => setStatus(`${t('writeback.progress')}: ${p.done}/${p.total}`),
-      });
       setStatus(
         r.ok
           ? `${t('writeback.done')} (${r.succeeded.length})`
@@ -244,7 +307,7 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
     } finally {
       setBusy(false);
     }
-  }, [fillForRecords, getSelectedRecordIds, template, t]);
+  }, [fillForRecords, template, t]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 8 }}>
@@ -256,12 +319,28 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
           onChange={(e) => e.target.files?.[0] && onUpload(e.target.files[0])}
         />
       </label>
+      <div style={{ fontSize: 12, color: 'var(--pd-text-secondary)' }}>{t('merge.syntaxHint')}</div>
       {template && (
         <div style={{ fontSize: 12, color: 'var(--pd-text-secondary)' }}>
           {template.name}
           {templateRestored && ` · ${t('merge.templateSaved')}`}
         </div>
       )}
+      {template && tags.length === 0 && (
+        <div style={{ color: 'var(--pd-error)' }}>
+          {t('merge.noTags')}
+          {syntaxHints.length > 0 && `${t('merge.noTagsHints')}${syntaxHints.map((h) => t(`merge.hint.${h}`)).join(t('merge.hintSep'))}`}
+        </div>
+      )}
+      {/* 识别到占位时仍然要提示的写法（如占位前多了 $、嵌入了文档片段），逐条显示 */}
+      {tags.length > 0 &&
+        syntaxHints
+          .filter((h) => HINTS_WITH_TAGS.includes(h))
+          .map((h) => (
+            <div key={h} style={{ fontSize: 12, color: 'var(--pd-warning, #d97706)' }}>
+              {t(`merge.hint.${h}`)}
+            </div>
+          ))}
       {tags.length > 0 && (
         <div>
           <div style={{ fontWeight: 600 }}>{t('merge.tags')}</div>
@@ -274,7 +353,7 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
                 <li key={tag} style={{ color: missing || unsupported ? 'var(--pd-error)' : undefined }}>
                   {tag}
                   {missing && ` — ${t('merge.tagMissing')}`}
-                  {unsupported && ' — 暂不支持该类型'}
+                  {unsupported && ` — ${t('merge.tagUnsupported')}`}
                 </li>
               );
             })}
@@ -298,7 +377,12 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
       <div style={{ fontSize: 12, color: 'var(--pd-text-secondary)' }}>{t('merge.batchNote')}</div>
       {error && <div style={{ color: 'var(--pd-error)' }}>{error}</div>}
       {status && <div>{status}</div>}
-      <div ref={previewRef} className="print-area" style={{ background: '#fff', maxWidth: '100%', overflow: 'auto' }} />
+      <div
+        ref={previewRef}
+        className="print-area"
+        onClick={onPreviewClick}
+        style={{ background: '#fff', maxWidth: '100%', overflow: 'auto' }}
+      />
     </div>
   );
 }
