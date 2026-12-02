@@ -9,6 +9,7 @@ import {
   precheckZip,
   checkExternalRels,
   detectSyntaxHints,
+  verifyInflateBudget,
   TEMPLATE_ERROR_CODES,
   TEMPLATE_ERROR_PARAMS,
   SYNTAX_HINTS,
@@ -591,5 +592,66 @@ describe('三语文案完整性（上架硬要求：中/日/英）', () => {
   it('三份语言包的键集合一致（没有漏翻的键）', () => {
     const sorted = (lang: string) => Object.keys(locales[lang]).sort();
     for (const lang of names.slice(1)) expect(sorted(lang), `${lang} 与 zh 的键不一致`).toEqual(sorted('zh'));
+  });
+});
+
+// verifyInflateBudget 解压实时限流：声明值可伪造，按实际解压字节掐断 zip bomb
+//（SPEC v1.3 遗留债 2026-12-02 落地；谎报 fixture 直接改 central directory 的声明尺寸字节）
+describe('verifyInflateBudget 解压实时限流', () => {
+  const BIG = 'A'.repeat(1024 * 1024); // 1MB 高可压内容：DEFLATE 后只有约 1KB
+
+  /** 构造单条目 zip（限流层只看包结构，不需要完整 docx） */
+  function singleEntryZip(content: string, compression: 'DEFLATE' | 'STORE' = 'DEFLATE'): Uint8Array {
+    const zip = new PizZip();
+    zip.file('big.txt', content);
+    return zip.generate({ type: 'uint8array', compression });
+  }
+
+  /** 把 central directory 里声明的解压尺寸改成 lie（zip 头里的数字攻击者可任意伪造） */
+  function lieUncompressedSize(data: Uint8Array, lie: number): Uint8Array {
+    const out = new Uint8Array(data);
+    const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);
+    for (let i = out.length - 4; i >= 0; i--) {
+      if (out[i] === 0x50 && out[i + 1] === 0x4b && out[i + 2] === 0x01 && out[i + 3] === 0x02) {
+        dv.setUint32(i + 24, lie, true);
+        return out;
+      }
+    }
+    throw new Error('central directory 未找到');
+  }
+
+  it('正常 docx 通过', async () => {
+    const docx = makeDocx({ documentXml: PARA('{姓名}') });
+    const r = await verifyInflateBudget(docx);
+    expect(r.ok).toBe(true);
+  });
+
+  it('诚实声明的大条目通过（声明值 + 余量之内）', async () => {
+    const r = await verifyInflateBudget(singleEntryZip(BIG));
+    expect(r.ok).toBe(true);
+  });
+
+  it('谎报解压尺寸（声明 100B 实际 1MB）-> 按 not_docx 拒绝', async () => {
+    const lying = lieUncompressedSize(singleEntryZip(BIG), 100);
+    const r = await verifyInflateBudget(lying);
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe('not_docx');
+  });
+
+  it('STORE 条目按实际字节计（自定义总预算掐断）', async () => {
+    const stored = singleEntryZip(BIG, 'STORE');
+    expect((await verifyInflateBudget(stored)).ok).toBe(true);
+    expect((await verifyInflateBudget(stored, { maxRealTotal: 1024 })).ok).toBe(false);
+  });
+
+  it('总预算掐断：正常 docx + maxRealTotal=10 拒绝', async () => {
+    const docx = makeDocx({ documentXml: PARA('{姓名}') });
+    expect((await verifyInflateBudget(docx, { maxRealTotal: 10 })).ok).toBe(false);
+  });
+
+  it('非 zip 字节 -> not_docx（不抛错）', async () => {
+    const r = await verifyInflateBudget(new Uint8Array([1, 2, 3, 4]));
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe('not_docx');
   });
 });

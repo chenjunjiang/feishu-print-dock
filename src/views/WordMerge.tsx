@@ -8,12 +8,12 @@ import { bitable } from '@lark-base-open/js-sdk';
 import PizZip from 'pizzip';
 import { renderAsync } from 'docx-preview';
 import html2canvas from 'html2canvas';
-import { extractTags, fillTemplate, detectSyntaxHints, TemplateTags, SyntaxHint, HINTS_WITH_TAGS } from '../engine/template';
+import { extractTags, fillTemplate, detectSyntaxHints, verifyInflateBudget, TemplateTags, SyntaxHint, HINTS_WITH_TAGS } from '../engine/template';
 import { fitDocxPreview } from '../engine/fitPreview';
 import { serializeValue, FieldTypeName, SERIALIZABLE_TYPES } from '../engine/serialize';
 import { getSelectedRecordIds, MAX_BATCH_B, MAX_BATCH_C, safeFileName, recordTitleOf } from '../records';
 import { writeBackBatch, AttachmentFieldLike } from '../writeback';
-import { configKey, loadConfig, saveConfig, contentHash, saveTemplate, loadTemplate } from '../persist';
+import { configKey, isPlaceholderId, loadConfig, saveConfig, contentHash, saveTemplate, loadTemplate } from '../persist';
 
 interface FieldMeta {
   id: string;
@@ -114,8 +114,10 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
     })();
   }, [baseId, tableId]);
 
-  // 启动时恢复 IndexedDB 模板（键 = 持久化保存的 hash）
+  // 启动时恢复 IndexedDB 模板（键 = 持久化保存的 hash）；宿主 id 没就绪时不读，等 id 解析后 effect 重跑
+  const idsReady = !isPlaceholderId(baseId, tableId);
   useEffect(() => {
+    if (!idsReady) return;
     (async () => {
       const key = configKey(baseId, tableId, 'merge', 'currentTemplate');
       const hash = loadConfig<string>(key);
@@ -123,6 +125,12 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
       const stored = await loadTemplate(hash);
       if (!stored) return;
       const data = stored.data instanceof Uint8Array ? stored.data : new Uint8Array(stored.data);
+      // 解压实时限流（恢复的模板与上传的模板过同一道防线）
+      const budget = await verifyInflateBudget(data);
+      if (!budget.ok) {
+        setError(templateErrorText(t, { ...budget, ok: false, tags: [] }));
+        return;
+      }
       const r = extractTags(data);
       if (!r.ok) {
         // 以前保存的模板按现在的规则校验不过（如占位带空格）：显示原因，不静默吞掉
@@ -134,7 +142,7 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
       setSyntaxHints(detectSyntaxHints(data));
       setTemplateRestored(true);
     })();
-  }, [baseId, tableId, t]);
+  }, [baseId, tableId, idsReady, t]);
 
   const onUpload = useCallback(
     async (file: File) => {
@@ -145,6 +153,12 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
         return;
       }
       const data = new Uint8Array(await file.arrayBuffer());
+      // 解压实时限流：声明值可伪造，按实际输出字节掐断 zip bomb（先于解析）
+      const budget = await verifyInflateBudget(data);
+      if (!budget.ok) {
+        setError(templateErrorText(t, { ...budget, ok: false, tags: [] }));
+        return;
+      }
       const r = extractTags(data);
       if (!r.ok) {
         setError(templateErrorText(t, r));
@@ -154,10 +168,15 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
       setTemplate({ name: file.name, data, hash });
       setTags(r.tags);
       setSyntaxHints(detectSyntaxHints(data));
+      if (!idsReady) {
+        // 独立打开调试（无宿主）时没有键空间可持久化：本次会话内有效即可，提示说清楚
+        setStatus(t('merge.storageNotReady'));
+        return;
+      }
       await saveTemplate(hash, file.name, data);
       saveConfig(configKey(baseId, tableId, 'merge', 'currentTemplate'), hash);
     },
-    [baseId, tableId, t],
+    [baseId, tableId, idsReady, t],
   );
 
   /** 占位 -> 字段名映射有效性（占位名即字段名；缺失红色标注 + 执行禁用） */
@@ -283,13 +302,17 @@ export default function WordMerge({ baseId, tableId }: { baseId: string; tableId
       // 单条预览图（单页 png；多页 docx 每页一图的完整实现依 Task 0.2 契约扩展）
       const r = await writeBackBatch(
         field,
-        filled.map((f) => ({
-          recordId: f.recordId,
-          files: async () => {
-            const blob = await renderFirstPagePng(f.docx);
-            return [{ name: safeFileName(f.title, '套打-p1', 'png'), blob }];
-          },
-        })),
+        filled.map((f) => {
+          const name = safeFileName(f.title, '套打-p1', 'png');
+          return {
+            recordId: f.recordId,
+            expectedName: name,
+            files: async () => {
+              const blob = await renderFirstPagePng(f.docx);
+              return [{ name, blob }];
+            },
+          };
+        }),
         {
           confirmOverwrite: () => window.confirm(t('writeback.confirm', { field: attMeta.name })),
           onProgress: (p) => setStatus(`${t('writeback.progress')}: ${p.done}/${p.total}`),

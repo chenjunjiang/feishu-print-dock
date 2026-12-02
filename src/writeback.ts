@@ -6,6 +6,13 @@
 
 export interface WriteBackItem {
   recordId: string;
+  /**
+   * 本条将写入的文件名（生成前就能算出来，见 safeFileName）。
+   * 提供后覆盖确认按「现有附件名是否全部等于它」判定——比文件名模式匹配的盲区小得多：
+   * 用户自己的 shipping-label.png、标题改过之前的旧产物 都会被当成需要确认的附件。
+   * 残余盲区只剩「恰好与本条将写入的文件名完全相同」的用户文件（无持久标记时无法进一步区分）
+   */
+  expectedName?: string;
   /** 该记录要写入的文件。按需生成：覆盖确认通过后才会调用，用户取消时不白做渲染；返回 null 表示这条没有可写的内容 */
   files: () => Promise<{ name: string; blob: Blob }[] | null>;
 }
@@ -38,28 +45,32 @@ export interface AttachmentFieldLike {
 /**
  * 本插件写回的文件名形态，与 records.ts 的 safeFileName 生成的名字一一对应：
  * 标签 `${标题}-label.png`、套打结果图 `${标题}-套打-p1.png`（页码必带，见 SPEC 的命名 `${标题}-套打-p{N}.png`）
- * 只认这两种完整形态：`合同-套打.png` 这类插件从不会生成的名字不算本插件产物
+ * 只认这两种完整形态。调用方提供 expectedName 后不再走这份模式表（见 hasUserAttachments）
  */
 const PLUGIN_FILE_PATTERNS = [/-label\.png$/, /-套打-p\d+\.png$/];
 
 /**
- * 判断是否含非本插件附件（决策表：含 -> 需用户确认）
- * 按完整后缀匹配，不用子串：用户自己的「报价单-套打.docx」「product-label.jpg」不能被当成本插件产物。
- * 已知局限：决策表规定按文件名辨认，用户自己的文件若恰好也叫 `xxx-label.png`，这里认不出来
+ * 判断是否含非本插件附件（决策表：含 -> 需用户确认）。
+ * @param expectedName 本条将写入的文件名。提供时按「名字完全等于它」判定幂等覆盖——
+ * 现有附件里有任何别的名字（用户文件、改标题之前的旧产物）都需要确认；
+ * 不提供时退回文件名模式匹配（盲区更大：所有长得像插件产物的都不确认）
  */
-export function hasUserAttachments(existing: Array<{ name: string }>): boolean {
+export function hasUserAttachments(existing: Array<{ name: string }>, expectedName?: string): boolean {
+  if (expectedName !== undefined) {
+    return existing.some((a) => (a?.name ?? '') !== expectedName);
+  }
   return existing.some((a) => !PLUGIN_FILE_PATTERNS.some((re) => re.test(a?.name ?? '')));
 }
 
 /**
  * 写回前判定是否需要用户确认（决策表唯一规则）：
- * 任一待写记录的现有附件里含非本插件产物 -> true。
+ * 任一待写记录的现有附件里有「本次不会原样写回」的文件 -> true。
  * 读不到现有附件时同样返回 true：拿不准就多问一次，不做无确认的覆盖。
  */
-export async function needsOverwriteConfirm(field: AttachmentFieldLike, recordIds: string[]): Promise<boolean> {
+export async function needsOverwriteConfirm(field: AttachmentFieldLike, recordIds: string[], expectedNames?: Map<string, string>): Promise<boolean> {
   for (const recordId of recordIds) {
     try {
-      if (hasUserAttachments(await field.getValue(recordId))) return true;
+      if (hasUserAttachments(await field.getValue(recordId), expectedNames?.get(recordId))) return true;
     } catch {
       return true;
     }
@@ -105,7 +116,8 @@ export async function writeBackBatch(
 
   // 覆盖确认只看待写的记录：断点续传里已完成的不会再写，不需要再问
   const pending = items.filter((it) => !completed.has(it.recordId));
-  if (pending.length > 0 && (await needsOverwriteConfirm(field, pending.map((it) => it.recordId)))) {
+  const expectedNames = new Map(items.map((it) => [it.recordId, it.expectedName]).filter(([, n]) => n !== undefined) as [string, string][]);
+  if (pending.length > 0 && (await needsOverwriteConfirm(field, pending.map((it) => it.recordId), expectedNames))) {
     // 只认明确的 true：确认回调返回别的一律当作没有确认
     const confirmed = (await opts.confirmOverwrite?.()) === true;
     if (!confirmed) return { ok: false, succeeded: [], failed: [], cancelled: true, unconfirmed: true };

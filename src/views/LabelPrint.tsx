@@ -19,7 +19,7 @@ import {
 import { getSelectedRecordIds, makeAttachmentUrlCache, fetchImageBlob, MAX_SELECTED_A, safeFileName, recordTitleOf, partitionRenderable } from '../records';
 import { writeBackBatch, AttachmentFieldLike } from '../writeback';
 import { serializeValue, FieldTypeName } from '../engine/serialize';
-import { configKey, loadConfig, saveConfig } from '../persist';
+import { configKey, isPlaceholderId, loadConfig, saveConfig } from '../persist';
 
 interface FieldMeta {
   id: string;
@@ -51,9 +51,11 @@ export default function LabelPrint({ baseId, tableId }: { baseId: string; tableI
   const [writeBackStatus, setWriteBackStatus] = useState('');
   const printRef = useRef<HTMLDivElement>(null);
 
-  // 配置持久化（baseId+tableId 键空间）
+  // 配置持久化（baseId+tableId 键空间）；宿主 id 没就绪时不读不写，避免占位键污染存储
   const cfgKey = configKey(baseId, tableId, 'label');
+  const idsReady = !isPlaceholderId(baseId, tableId);
   useEffect(() => {
+    if (!idsReady) return;
     const saved = loadConfig<{ spec: GridSpec; border: boolean; imgFieldId: string; titleFieldId: string }>(cfgKey);
     if (saved) {
       setSpec(saved.spec);
@@ -62,10 +64,11 @@ export default function LabelPrint({ baseId, tableId }: { baseId: string; tableI
       setTitleFieldId(saved.titleFieldId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cfgKey]);
+  }, [cfgKey, idsReady]);
   useEffect(() => {
+    if (!idsReady) return;
     saveConfig(cfgKey, { spec, border, imgFieldId, titleFieldId });
-  }, [cfgKey, spec, border, imgFieldId, titleFieldId]);
+  }, [cfgKey, idsReady, spec, border, imgFieldId, titleFieldId]);
 
   // 字段清单（变化监听：切表后重载）
   useEffect(() => {
@@ -190,19 +193,23 @@ export default function LabelPrint({ baseId, tableId }: { baseId: string; tableI
       // 写回要持续一段时间，期间排版一变，同一个节点上显示的就是另一条记录
       const r = await writeBackBatch(
         field,
-        items.map((item) => ({
-          recordId: item.recordId,
-          files: async () => {
-            const cell = Array.from(printRef.current?.querySelectorAll<HTMLElement>('[data-cell-record]') ?? []).find(
-              (el) => el.dataset.cellRecord === item.recordId,
-            );
-            if (!cell) throw new Error(`label cell not found: ${item.recordId}`);
-            const canvas = await html2canvas(cell, { scale: HTML2CANVAS_SCALE, backgroundColor: '#ffffff', useCORS: true });
-            const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
-            if (!blob) throw new Error('label image could not be generated');
-            return [{ name: safeFileName(item.title, 'label', 'png'), blob }];
-          },
-        })),
+        items.map((item) => {
+          const name = safeFileName(item.title, 'label', 'png');
+          return {
+            recordId: item.recordId,
+            expectedName: name,
+            files: async () => {
+              const cell = Array.from(printRef.current?.querySelectorAll<HTMLElement>('[data-cell-record]') ?? []).find(
+                (el) => el.dataset.cellRecord === item.recordId,
+              );
+              if (!cell) throw new Error(`label cell not found: ${item.recordId}`);
+              const canvas = await html2canvas(cell, { scale: HTML2CANVAS_SCALE, backgroundColor: '#ffffff', useCORS: true });
+              const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
+              if (!blob) throw new Error('label image could not be generated');
+              return [{ name, blob }];
+            },
+          };
+        }),
         {
           confirmOverwrite: () => window.confirm(t('writeback.confirm', { field: attachmentFields.find((f) => f.id === imgFieldId)?.name ?? '' })),
           onProgress: (p) => setWriteBackStatus(`${t('writeback.progress')}: ${p.done}/${p.total}`),

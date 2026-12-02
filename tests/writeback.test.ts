@@ -302,3 +302,58 @@ describe('needsOverwriteConfirm（写回前确认判定）', () => {
     expect(read).toEqual(['a', 'b']);
   });
 });
+
+// expectedName 判定（2026-12-02 盲区收窄）：提供「本条将写入的文件名」后按完全一致判定，
+// 比文件名模式匹配盲区小——旧产物名（改标题前的）、用户碰巧同后缀的文件都会触发确认
+describe('expectedName 覆盖判定', () => {
+  const expected = '订单A-套打-p1.png';
+
+  it('现有附件全部等于本条将写入的文件名 -> 不需要确认（幂等重写）', () => {
+    expect(hasUserAttachments([{ name: expected }], expected)).toBe(false);
+    expect(hasUserAttachments([], expected)).toBe(false);
+  });
+
+  it('混着别的名字 -> 需要确认', () => {
+    expect(hasUserAttachments([{ name: expected }, { name: '照片.jpg' }], expected)).toBe(true);
+    expect(hasUserAttachments([{ name: '合同扫描件.pdf' }], expected)).toBe(true);
+  });
+
+  it('旧产物名（模式匹配会放过）在 expectedName 下也触发确认', () => {
+    // 旧模式只看后缀，会放过改标题之前的旧产物；expectedName 只认与本次写入完全相同的名字
+    expect(hasUserAttachments([{ name: '旧标题-套打-p1.png' }], expected)).toBe(true);
+    // 对照：不提供 expectedName 时旧行为还在（守卫回归）
+    expect(hasUserAttachments([{ name: '旧标题-套打-p1.png' }])).toBe(false);
+  });
+
+  it('名字恰好相同的用户文件仍是残余盲区（已知局限，SPEC 决策表登记）', () => {
+    expect(hasUserAttachments([{ name: expected }], expected)).toBe(false);
+  });
+
+  it('needsOverwriteConfirm 按 recordId 对应的 expectedName 判定', async () => {
+    const field = {
+      async getValue(rid: string) {
+        return rid === 'rec1' ? [{ name: 'new-label.png' }] : [{ name: '用户文件.pdf' }];
+      },
+      async setValue() {},
+    } as unknown as AttachmentFieldLike;
+    const names = new Map([
+      ['rec1', 'new-label.png'],
+      ['rec2', 'other.png'],
+    ]);
+    expect(await needsOverwriteConfirm(field, ['rec1'], names)).toBe(false);
+    expect(await needsOverwriteConfirm(field, ['rec2'], names)).toBe(true);
+  });
+
+  it('writeBackBatch：expectedName 判定通过时不弹确认直接覆盖', async () => {
+    const field = makeField({ existing: [{ name: expected }] });
+    const confirm = vi.fn(() => true);
+    const r = await writeBackBatch(
+      field,
+      [{ recordId: 'rec1', expectedName: expected, files: async () => [png(expected)] }],
+      { confirmOverwrite: confirm },
+    );
+    expect(r.ok).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(field.calls).toHaveLength(1);
+  });
+});

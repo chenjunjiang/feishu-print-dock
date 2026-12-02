@@ -65,18 +65,114 @@ export function precheckZip(data: Uint8Array): ZipCheckResult {
   return { ok: true };
 }
 
+// ---- 解压实时字节限流（SPEC v1.3 的「按实际输出字节硬限流」，2026-12-02 落地） ----
+
+/** pizzip 条目内部结构（私有 API，只读这几个字段；升级 pizzip 时这里要复查） */
+interface PizZipEntryData {
+  /** 压缩方式：'\x08\x00' = DEFLATE，'\x00\x00' = STORE */
+  compressionMethod?: string;
+  /** zip 元数据里声明的解压后尺寸（可伪造，仅作预算基线，实际字节另数） */
+  uncompressedSize?: number;
+  /** 原始压缩字节（未 deflate 的条目上不存在） */
+  getCompressedContent?: () => Uint8Array;
+}
+
+/** 每个条目允许的实际解压字节数 = 声明值 + 这份余量（头部写小了、实际超大即在这里被掐断） */
+const ENTRY_SIZE_SLACK = 64 * 1024;
+
+/** 把字节包成一个 ReadableStream（不经过 Blob：jsdom 的 Blob 没有 stream()，单测跑不了） */
+function bytesStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+}
+
 /**
- * 带实时字节限流的文本提取（超限抛错，调用方终止）
+ * 流式解压一个条目，实时统计输出字节；超过 budget 立即中止（不会把超大内容整个解出来）
+ * @returns 实际解压字节数；超限返回 null
  */
-export function safeReadZipText(zip: PizZip, path: string, budget: { remaining: number }): string {
-  const f = zip.files[path];
-  if (!f) return '';
-  const text = f.asText();
-  budget.remaining -= text.length * 2; // UTF-16 估算
-  if (budget.remaining < 0) {
-    throw new Error('解压实时字节超限（疑似 zip bomb）');
+async function inflateWithBudget(raw: Uint8Array, budget: number): Promise<number | null> {
+  // DOM 类型把 DecompressionStream 标成 BufferSource 通道，实际收发都是 Uint8Array，按运行时行为断言
+  const ds = new DecompressionStream('deflate-raw') as unknown as ReadableWritablePair<Uint8Array, Uint8Array>;
+  const stream = bytesStream(raw).pipeThrough(ds);
+  const reader = stream.getReader();
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return total;
+      total += value.length;
+      if (total > budget) {
+        await reader.cancel();
+        return null;
+      }
+    }
+  } catch {
+    // 解压中途报错（如条目数据已损坏）：与超限同样按「读不出真实尺寸」处理，调用方给 not_docx
+    return null;
   }
-  return text;
+}
+
+/**
+ * 解压实时字节限流：把包内每个条目真实解压一遍核对尺寸，总计不超过 maxRealTotal。
+ * 此前的防线只看「声明值」（zip 目录里写的数字，攻击者可任意伪造：声明 1MB、
+ * 实际解出几 GB 的零会把标签页撑爆）；这里按实际输出字节掐断，声明再骗也没用。
+ * 解压两遍（这里一遍、引擎一遍）的成本对 ≤10MB 的模板可忽略。
+ * 必须在 precheckZip 之后、解析/填充之前调用。
+ */
+export async function verifyInflateBudget(
+  data: Uint8Array,
+  limits: { maxRealTotal: number } = ZIP_LIMITS,
+): Promise<ZipCheckResult> {
+  let zip: PizZip;
+  try {
+    zip = new PizZip(data);
+  } catch {
+    return { ok: false, code: 'not_docx', reason: NOT_DOCX_REASON };
+  }
+  let totalReal = 0;
+  for (const f of Object.values(zip.files)) {
+    if (f.dir) continue;
+    const entry = (f as unknown as { _data?: PizZipEntryData })._data;
+    // 声明值从 pizzip 条目元数据取。注意 pizzip 没有 JSZip 的 unsafeOriginalSize（读到的一直是 undefined），
+    // 2026-12-02 实测踩过：用它做预算基线等于基线恒 0，正常 docx 的 document.xml 一超 64KB 余量就被误杀
+    const declared = entry?.uncompressedSize ?? 0;
+    // pizzip 升级后内部结构变了：限流层缺席，退回声明值预检（不拦上传，但要留痕便于发现）
+    if (!entry || typeof entry.getCompressedContent !== 'function') {
+      // eslint-disable-next-line no-console
+      console.warn(`[print-dock] 无法读取条目 ${f.name} 的压缩数据，实时限流跳过该条目`);
+      continue;
+    }
+    if (entry.compressionMethod === '\u0000\u0000') {
+      // STORE：无压缩，实际尺寸 = 压缩尺寸
+      const size = entry.getCompressedContent().length;
+      totalReal += size;
+      if (totalReal > limits.maxRealTotal) {
+        return { ok: false, code: 'not_docx', reason: NOT_DOCX_REASON };
+      }
+      continue;
+    }
+    let raw: Uint8Array;
+    try {
+      raw = entry.getCompressedContent();
+    } catch {
+      // 解不出来 = 文件损坏，统一按「不是有效 docx」处理
+      return { ok: false, code: 'not_docx', reason: NOT_DOCX_REASON };
+    }
+    const actual = await inflateWithBudget(raw, declared + ENTRY_SIZE_SLACK);
+    if (actual === null) {
+      // 头部把尺寸写小、实际解出远超声明：zip bomb 形态，拒绝
+      return { ok: false, code: 'not_docx', reason: NOT_DOCX_REASON };
+    }
+    totalReal += actual;
+    if (totalReal > limits.maxRealTotal) {
+      return { ok: false, code: 'not_docx', reason: NOT_DOCX_REASON };
+    }
+  }
+  return { ok: true };
 }
 
 // ---- .rels 外部资源检查 ----

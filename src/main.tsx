@@ -6,6 +6,7 @@ import { bitable } from '@lark-base-open/js-sdk';
 import { useTheme } from './theme';
 import { initI18n } from './i18n';
 import { detectStorageHealth, StorageHealth } from './persist';
+import { resolveBaseSelection } from './records';
 import LabelPrint from './views/LabelPrint';
 import WordMerge from './views/WordMerge';
 import ReceiptPrint from './views/ReceiptPrint';
@@ -27,12 +28,15 @@ function App() {
   useEffect(() => {
     setStorageHealth(detectStorageHealth());
     (async () => {
-      try {
-        const sel = await bitable.base.getSelection();
-        if (sel.baseId) setBaseId(sel.baseId);
-        if (sel.tableId) setTableId(sel.tableId);
-      } catch {
-        /* 初始化无法获取数据结构时保持空，视图内各功能有显式提示 */
+      // 带重试解析宿主 id；解析不出（如独立打开调试）保持空串，视图内各功能有显式提示。
+      // SDK 的 getSelection 返回可空字段，归一成非空串（空串会被 resolveBaseSelection 当作未就绪继续重试）
+      const sel = await resolveBaseSelection(async () => {
+        const s = await bitable.base.getSelection();
+        return { baseId: s.baseId ?? '', tableId: s.tableId ?? '' };
+      });
+      if (sel) {
+        setBaseId(sel.baseId);
+        setTableId(sel.tableId);
       }
     })();
   }, []);

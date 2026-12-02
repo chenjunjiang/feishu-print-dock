@@ -162,7 +162,8 @@ describe('LabelPrint 组件：写回附件列', () => {
   });
 
   it('现有附件都是本插件产物时不打扰，直接写', async () => {
-    const { setValue } = await renderWithLabels({ selected: ['rec1'], existing: { rec1: [{ name: '可乐-label.png' }] } });
+    // expectedName 语义（2026-12-02）：不打扰 = 现有附件名与本次将写入的完全同名（未选标题字段 -> record-label.png）
+    const { setValue } = await renderWithLabels({ selected: ['rec1'], existing: { rec1: [{ name: 'record-label.png' }] } });
     const confirm = vi.spyOn(window, 'confirm').mockImplementation(() => {
       throw new Error('不应弹确认');
     });
@@ -190,5 +191,25 @@ describe('LabelPrint 组件：写回附件列', () => {
     await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(bodyText()).toContain('已取消写回'));
     expect(html2canvas).not.toHaveBeenCalled();
+  });
+});
+
+// 占位 id 守卫（2026-12-02 baseId 竞态修复）：宿主 id 没就绪（'unknown'）时不读不写持久化——
+// 旧代码会把布局配置写进 unknown:unknown 的垃圾键（实测 localStorage 里留有这份脏数据）
+describe('占位 id 守卫', () => {
+  it('baseId=unknown：改布局配置不写任何存储键，排版本身照常可用', async () => {
+    setup();
+    // 前面用例的异步 saveConfig 尾巴会落在本用例里：先清掉再取基线（断言仍要求全程零写入）
+    localStorage.clear();
+    await new Promise((r) => setTimeout(r, 20));
+    render(<LabelPrint baseId="unknown" tableId="unknown" />);
+    await waitFor(() => expect(document.querySelectorAll('select')[0].options).toHaveLength(2));
+    fireEvent.change(document.querySelectorAll('select')[0], { target: { value: 'img' } });
+    const keys = Object.keys(localStorage).filter((k) => k.startsWith('print-dock'));
+    expect(keys).toEqual([]);
+    // 功能不受影响：选择记录后排版照常出格
+    table.getActiveView.mockResolvedValue({ getSelectedRecordIdList: vi.fn(async () => ['rec1']) });
+    fireEvent.click(buttonNamed('执行'));
+    await waitFor(() => expect(document.querySelectorAll('[data-cell-record]')).toHaveLength(1));
   });
 });

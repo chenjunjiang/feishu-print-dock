@@ -125,3 +125,64 @@ describe('partitionRenderable', () => {
     expect(partitionRenderable([{ imgUrl: null }]).ok).toEqual([]);
   });
 });
+
+// resolveBaseSelection：宿主 id 带退避重试（2026-12-02 iframe 重挂载后 getSelection 握手竞态）
+import { resolveBaseSelection } from '../src/records';
+
+describe('resolveBaseSelection', () => {
+  const ok = { baseId: 'b1', tableId: 't1' };
+
+  it('首次成功直接返回', async () => {
+    let calls = 0;
+    const r = await resolveBaseSelection(
+      async () => {
+        calls++;
+        return ok;
+      },
+      3,
+      () => 0,
+    );
+    expect(r).toEqual(ok);
+    expect(calls).toBe(1);
+  });
+
+  it('前两次抛错第三次成功：退避重试后拿到 id', async () => {
+    let calls = 0;
+    const r = await resolveBaseSelection(
+      async () => {
+        calls++;
+        if (calls < 3) throw new Error('handshake not ready');
+        return ok;
+      },
+      5,
+      () => 0,
+    );
+    expect(r).toEqual(ok);
+    expect(calls).toBe(3);
+  });
+
+  it('不完整的 id（空串）不算成功，继续重试', async () => {
+    let calls = 0;
+    const r = await resolveBaseSelection(
+      async () => {
+        calls++;
+        return { baseId: 'b1', tableId: '' };
+      },
+      3,
+      () => 0,
+    );
+    expect(r).toBeNull();
+    expect(calls).toBe(3);
+  });
+
+  it('全部失败返回 null（不抛错）', async () => {
+    const r = await resolveBaseSelection(
+      async () => {
+        throw new Error('always');
+      },
+      2,
+      () => 0,
+    );
+    expect(r).toBeNull();
+  });
+});

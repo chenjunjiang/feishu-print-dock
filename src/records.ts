@@ -36,6 +36,33 @@ export async function getSelectedRecordIds(max: number): Promise<SelectionResult
   }
 }
 
+export interface BaseSelection {
+  baseId: string;
+  tableId: string;
+}
+
+/**
+ * 宿主的 baseId/tableId 带重试解析（指数退避）。
+ * 2026-12-02 实测：iframe 重挂载后 getSelection 偶发在握手完成前被调用、抛错，
+ * 旧代码只调一次、失败就永远停在占位 id，持久化键全部错位。重试 + 只认完整 id
+ */
+export async function resolveBaseSelection(
+  getSelection: () => Promise<BaseSelection>,
+  attempts = 5,
+  delayMs = (i: number) => 300 * 2 ** i,
+): Promise<BaseSelection | null> {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const sel = await getSelection();
+      if (sel.baseId && sel.tableId) return { baseId: sel.baseId, tableId: sel.tableId };
+    } catch {
+      /* 握手未完成，退避后重试 */
+    }
+    if (i < attempts - 1) await new Promise((r) => setTimeout(r, delayMs(i)));
+  }
+  return null;
+}
+
 export interface AttachmentUrlCache {
   get(recordId: string, field: unknown): Promise<string | null>;
   revokeAll(): void;

@@ -353,7 +353,9 @@ describe('WordMerge 组件', () => {
     });
 
     it('现有附件都是本插件产物时不打扰，直接写', async () => {
-      const { setValue } = setup({ selected: ['rec1'], existing: { rec1: [{ name: '张三-套打-p1.png' }] } });
+      // expectedName 语义（2026-12-02）：不打扰的条件从「长得像插件产物」收紧为「与本次将写入的文件完全同名」。
+      // 模拟表的标题值是 name-rec1 -> 写入文件名固定为 name-rec1-套打-p1.png
+      const { setValue } = setup({ selected: ['rec1'], existing: { rec1: [{ name: 'name-rec1-套打-p1.png' }] } });
       const confirm = vi.spyOn(window, 'confirm').mockImplementation(() => {
         throw new Error('不应弹确认');
       });
@@ -381,5 +383,30 @@ describe('WordMerge 组件', () => {
       await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
       expect(setValue).not.toHaveBeenCalled();
     });
+  });
+});
+
+// 占位 id 守卫（2026-12-02 baseId 竞态修复）：宿主 id 没就绪（'unknown'）时不读不写持久化，
+// 上传的模板只在本次会话有效并明确提示——旧代码会把配置写进 unknown:unknown 的垃圾键
+describe('占位 id 守卫', () => {
+  it('baseId=unknown：上传成功不写任何存储键，状态提示仅本次会话有效', async () => {
+    setup();
+    render(<WordMerge baseId="unknown" tableId="unknown" />);
+    // 先清掉前面用例异步尾巴写进来的键，取基线再做差集（上传后腾一个事件循环让异步尾巴落地）
+    localStorage.clear();
+    await new Promise((r) => setTimeout(r, 20));
+    await uploadAndWait(makeDocx({ documentXml: PARA('{姓名}') }), () =>
+      expect(document.body.textContent).toContain('尚未连接到表格'),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const keys = Object.keys(localStorage).filter((k) => k.startsWith('print-dock'));
+    expect(keys).toEqual([]);
+  });
+
+  it('baseId=unknown：恢复 effect 直接跳过（不出现「模板已保存」恢复标记，也没有误报错误）', () => {
+    setup();
+    render(<WordMerge baseId="unknown" tableId="unknown" />);
+    expect(document.body.textContent).not.toContain('模板已保存');
+    expect(document.body.textContent).not.toContain('模板解析失败');
   });
 });

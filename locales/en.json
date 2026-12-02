@@ -25,6 +25,7 @@
   "merge.preview": "Preview (single record)",
   "merge.batchNote": "v1: batch DOCX download + single-record preview print; batch print/PDF comes in the next version",
   "merge.templateSaved": "Template saved; no need to re-upload after refresh",
+  "merge.storageNotReady": "Not connected to a base yet — the template is only valid for this session (it will disappear after reopening the plugin)",
   "merge.syntaxHint": "Placeholders: wrap a field name in half-width curly braces, e.g. {Customer}; the name must exactly match a field name",
   "merge.tagUnsupported": "Type not supported",
   "merge.noTags": "No placeholders found. Check that the template contains placeholders written as {FieldName}.",

@@ -9,7 +9,7 @@ import { bitable } from '@lark-base-open/js-sdk';
 import { buildReceipt, generateOrderNo, parseNumeric, paperSpecOf, ReceiptConfig, ReceiptItem, RECEIPT_PAPERS, DEFAULT_RECEIPT_PAPER_MM, RECEIPT_TEXT_TYPES, RECEIPT_NUMBER_TYPES, RECEIPT_FONT_TIERS, DEFAULT_RECEIPT_FONT_ID, fontTierOf } from '../engine/receipt';
 import { getSelectedRecordIds, MAX_SELECTED_A } from '../records';
 import { serializeValue } from '../engine/serialize';
-import { configKey, loadConfig, saveConfig } from '../persist';
+import { configKey, isPlaceholderId, loadConfig, saveConfig } from '../persist';
 
 interface FieldMeta {
   id: string;
@@ -78,10 +78,12 @@ export default function ReceiptPrint({ baseId, tableId }: { baseId: string; tabl
   // 实时重算：cfg（含折扣）任何变化都基于最近执行的商品行重出小票，杜绝过期金额
   const data = lastItems ? buildReceipt(lastItems, fullCfg, execNowRef.current) : null;
 
-  // 配置持久化：主键不含品牌图；品牌图独立键（上传/清除时单独写一次）
+  // 配置持久化：主键不含品牌图；品牌图独立键（上传/清除时单独写一次）；宿主 id 没就绪时不读不写
   const cfgKey = configKey(baseId, tableId, 'receipt');
   const brandKey = configKey(baseId, tableId, 'receipt-brand');
+  const idsReady = !isPlaceholderId(baseId, tableId);
   useEffect(() => {
+    if (!idsReady) return;
     const saved = loadConfig<SavedReceipt>(cfgKey);
     const savedBrand = loadConfig<string>(brandKey);
     if (saved) {
@@ -95,10 +97,11 @@ export default function ReceiptPrint({ baseId, tableId }: { baseId: string; tabl
     }
     if (savedBrand) setBrandImage(savedBrand);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cfgKey]);
+  }, [cfgKey, idsReady]);
   useEffect(() => {
+    if (!idsReady) return;
     saveConfig(cfgKey, { cfg, nameFieldId, qtyFieldId, amountFieldId, paperWidthMm, fontScaleId });
-  }, [cfgKey, cfg, nameFieldId, qtyFieldId, amountFieldId, paperWidthMm, fontScaleId]);
+  }, [cfgKey, idsReady, cfg, nameFieldId, qtyFieldId, amountFieldId, paperWidthMm, fontScaleId]);
 
   // 字段清单：名称下拉=文本类，数量/单价下拉=数字
   useEffect(() => {
@@ -222,17 +225,17 @@ export default function ReceiptPrint({ baseId, tableId }: { baseId: string; tabl
       rd.onload = () => {
         const dataUrl = String(rd.result);
         setBrandImage(dataUrl);
-        saveConfig(brandKey, dataUrl); // 品牌图独立键，仅在上传/清除时写一次
+        if (idsReady) saveConfig(brandKey, dataUrl); // 品牌图独立键，仅在上传/清除时写一次
         setError('');
       };
       rd.readAsDataURL(f);
     },
-    [brandKey, t],
+    [brandKey, idsReady, t],
   );
 
   const clearBrand = useCallback(() => {
     setBrandImage(null);
-    saveConfig(brandKey, null);
+    if (idsReady) saveConfig(brandKey, null);
     if (brandFileRef.current) brandFileRef.current.value = '';
   }, [brandKey]);
 

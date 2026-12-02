@@ -25,6 +25,7 @@
   "merge.preview": "预览（单条）",
   "merge.batchNote": "v1：批量 DOCX 下载 + 单条预览打印；批量打印/PDF 将在下一版本提供",
   "merge.templateSaved": "模板已保存，刷新后免重传",
+  "merge.storageNotReady": "尚未连接到表格，模板只在本次会话内有效（重新打开插件后会消失）",
   "merge.syntaxHint": "占位写法：用英文半角花括号包住字段名，如 {客户名称}；名字要与表格字段名完全一致",
   "merge.tagUnsupported": "暂不支持该类型",
   "merge.noTags": "没有识别到占位，请检查模板里是否按 {字段名} 的写法留了占位。",

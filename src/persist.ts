@@ -47,6 +47,15 @@ export function configKey(baseId: string, tableId: string, purpose: string, temp
   return ['print-dock', baseId, tableId, purpose, templateHash].filter(Boolean).join(':');
 }
 
+/**
+ * 宿主信息还没就绪时组件拿到的是占位 id（'unknown'，独立打开插件时永远是它）。
+ * 占位键写进存储就是垃圾数据、还会和真实键互相干扰（2026-12-02 实测：
+ * localStorage 里留有 unknown:unknown 的 label 配置），所有持久化调用点必须先过这道闸
+ */
+export function isPlaceholderId(...ids: string[]): boolean {
+  return ids.some((id) => !id || id === 'unknown');
+}
+
 /** 读配置（schema version 不符 -> 视为无配置，待迁移策略随版本扩展） */
 export function loadConfig<T>(key: string): T | null {
   const raw = safeGet(key);
@@ -96,7 +105,10 @@ const STORE = 'templates';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    // 不带版本号打开：库已存在时按现有版本开（缺表自愈会把库升到 2+，硬编码 1 会 VersionError——
+    // 2026-12-02 真飞书实测踩过：首次保存触发自愈升到 v2，重开面板后所有读取都炸 VersionError，模板永远不恢复）；
+    // 库不存在时创建 v1 并建表
+    const req = indexedDB.open(DB_NAME);
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(STORE)) {
         req.result.createObjectStore(STORE);
@@ -104,6 +116,32 @@ function openDb(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
+  });
+}
+
+/**
+ * 打开库并确保 templates 表存在。
+ * 2026-12-02 实测：宿主环境里出现过「库存在、版本号已是 1、表却缺失」的状态
+ * （同版本号重开不会触发升级回调，saveTemplate/loadTemplate 于是每次都失败且被吞掉，
+ * 表现就是模板永远不恢复）。这里发现缺表就关掉重开、升一版把表建回来，自愈这类状态。
+ */
+async function openDbWithStore(): Promise<IDBDatabase> {
+  const db = await openDb();
+  if (db.objectStoreNames.contains(STORE)) return db;
+  db.close();
+  // eslint-disable-next-line no-console
+  console.error(`[print-dock] IndexedDB 库 ${DB_NAME} 缺少 ${STORE} 表，升版重建`);
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, db.version + 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(STORE)) {
+        req.result.createObjectStore(STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+    // 升版若被别的未关连接卡住，明确失败留痕，不能把 save/load 挂死（onblocked 不处理 = Promise 永不落定）
+    req.onblocked = () => reject(new Error('IndexedDB 升版被其他未关闭的连接阻塞'));
   });
 }
 
@@ -115,30 +153,42 @@ export interface StoredTemplate {
 
 /** 存模板文件（键 = 模板内容哈希） */
 export async function saveTemplate(hash: string, name: string, data: Uint8Array): Promise<boolean> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openDb();
+    db = await openDbWithStore();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
+      const tx = db!.transaction(STORE, 'readwrite');
       tx.objectStore(STORE).put({ name, data, savedAt: Date.now() } satisfies StoredTemplate, hash);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
     return true;
-  } catch {
-    return false; // IndexedDB 不可用 -> 降级（本次会话内有效即可）
+  } catch (e) {
+    // IndexedDB 不可用 -> 降级（本次会话内有效即可），但要留痕：吞掉会让「模板永远不恢复」这类故障无处可查
+    // eslint-disable-next-line no-console
+    console.error('[print-dock] 模板存储不可用（写入失败）', e);
+    return false;
+  } finally {
+    // 用完即关：残留的旧版本连接会卡住后续升版（onblocked）与删库——「面板重开模板消失」第二轮排查的连带发现
+    db?.close();
   }
 }
 
 export async function loadTemplate(hash: string): Promise<StoredTemplate | null> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openDb();
+    db = await openDbWithStore();
     return await new Promise<StoredTemplate | null>((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readonly');
+      const tx = db!.transaction(STORE, 'readonly');
       const req = tx.objectStore(STORE).get(hash);
       req.onsuccess = () => resolve((req.result as StoredTemplate | undefined) ?? null);
       req.onerror = () => reject(req.error);
     });
-  } catch {
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.error('[print-dock] 模板存储不可用（读取失败）', e);
     return null;
+  } finally {
+    db?.close();
   }
 }
